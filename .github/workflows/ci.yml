@@ -10,7 +10,7 @@ permissions:
 jobs:
   test:
     name: Python ${{ matrix.python-version }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -48,5 +48,9 @@ jobs:
           test "$status" -eq 1
           printf 'name,value\nok,42\n' > clean.csv
           python -m pycsvshield inspect clean.csv
+          set +e
           python -m pycsvshield inspect --json smoke.csv > report.json
+          json_status=$?
+          set -e
+          test "$json_status" -eq 1
           python -c "import json; data = json.load(open('report.json')); assert data['finding_count'] == 1"
