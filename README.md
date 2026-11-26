@@ -9,7 +9,7 @@ It uses only the Python standard library and makes no network, filesystem,
 or environment access unless you explicitly call the command line inspector
 on a path.
 
-- 319 deterministic unit tests, all passing with the standard library runner
+- 352 deterministic unit tests, all passing with the standard library runner
 - Zero runtime dependencies
 - Python 3.9, 3.10, 3.11, 3.12 and 3.13
 - Typed package with `py.typed`

@@ -101,11 +101,38 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _read_input(path: str) -> str:
+def _read_input(path: str, max_total_bytes: int) -> str:
+    """Read at most max_total_bytes of UTF-8 input.
+
+    The bound is enforced while reading, so an arbitrarily large file or
+    stdin stream cannot be pulled into memory before the audit starts. One
+    extra byte is requested so an oversized input is detectable without
+    reading the rest of it.
+    """
+    limit = max_total_bytes + 1
     if path == "-":
-        return sys.stdin.read()
-    with open(path, "r", encoding="utf-8-sig", newline="") as handle:
-        return handle.read()
+        stream = getattr(sys.stdin, "buffer", None)
+        if stream is not None:
+            data = stream.read(limit)
+            if len(data) > max_total_bytes:
+                raise CsvShieldLimitError(
+                    "input from stdin exceeds max_total_bytes %d"
+                    % max_total_bytes
+                )
+            return data.decode("utf-8-sig")
+        text = sys.stdin.read(limit)
+        if len(text) > max_total_bytes:
+            raise CsvShieldLimitError(
+                "input from stdin exceeds max_total_bytes %d" % max_total_bytes
+            )
+        return text[1:] if text.startswith("\ufeff") else text
+    with open(path, "rb") as handle:
+        data = handle.read(limit)
+    if len(data) > max_total_bytes:
+        raise CsvShieldLimitError(
+            "%s exceeds max_total_bytes %d" % (path, max_total_bytes)
+        )
+    return data.decode("utf-8-sig")
 
 
 def _print_human(report: CsvShieldReport) -> None:
@@ -140,7 +167,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error("unknown command")
 
     try:
-        text = _read_input(args.file)
+        if args.max_total_bytes < 1:
+            raise ValueError(
+                "max_total_bytes must be a positive integer, got %r"
+                % args.max_total_bytes
+            )
+        text = _read_input(args.file, args.max_total_bytes)
         report = inspect_csv(
             text,
             max_rows=args.max_rows,

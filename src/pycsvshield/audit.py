@@ -134,7 +134,10 @@ def inspect_csv(
     The parser never executes or rewrites content. Inputs larger than
     ``max_total_bytes`` (UTF-8), rows beyond ``max_rows``, fields beyond
     ``max_cols`` and individual cells beyond ``max_cell_bytes`` raise
-    :class:`CsvShieldLimitError`. Malformed quoting raises
+    :class:`CsvShieldLimitError`. A cell larger than the parser field limit
+    reported by :func:`csv.field_size_limit` also raises
+    :class:`CsvShieldLimitError`, because the standard library parser stops
+    before the per cell check can run. Malformed quoting raises
     :class:`CsvShieldError`.
 
     Findings are sorted by row, column and kind, so identical input always
@@ -151,10 +154,19 @@ def inspect_csv(
         raise ValueError("delimiter must be a single character")
     if not isinstance(quotechar, str) or len(quotechar) != 1:
         raise ValueError("quotechar must be a single character")
+    if delimiter in "\r\n":
+        raise ValueError("delimiter must not be a newline character")
+    if quotechar in "\r\n":
+        raise ValueError("quotechar must not be a newline character")
     if delimiter == quotechar:
         raise ValueError("delimiter and quotechar must differ")
 
-    total_bytes = len(text.encode("utf-8"))
+    try:
+        total_bytes = len(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise CsvShieldError(
+            "text contains surrogate code points that cannot be encoded as UTF-8"
+        ) from None
     if total_bytes > max_total_bytes:
         raise CsvShieldLimitError(
             "input is %d bytes, max_total_bytes is %d"
@@ -230,6 +242,12 @@ def inspect_csv(
                             "a formula trigger"
                         )
                         kind = "newline_smuggling"
+                    elif analysis.kind == "compat":
+                        detail = (
+                            "cell contains a Unicode compatibility variant "
+                            "that folds to a formula trigger"
+                        )
+                        kind = "formula_injection"
                     else:
                         detail = "cell begins with a formula trigger"
                         kind = "formula_injection"
@@ -244,8 +262,15 @@ def inspect_csv(
                         )
                     )
     except csv.Error as exc:
+        message = str(exc)
+        if "field larger than field limit" in message:
+            raise CsvShieldLimitError(
+                "a cell near line %d exceeds the parser field limit of %d "
+                "bytes, so it cannot be inspected"
+                % (reader.line_num, csv.field_size_limit())
+            ) from None
         raise CsvShieldError(
-            "malformed CSV at line %d: %s" % (reader.line_num, exc)
+            "malformed CSV at line %d: %s" % (reader.line_num, message)
         ) from None
 
     findings.sort(key=lambda item: (item.row, item.column, item.kind))

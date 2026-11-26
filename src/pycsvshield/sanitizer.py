@@ -12,6 +12,7 @@ helpers are deterministic and safe to call from request handlers.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Iterable, Iterator, List, Optional, Tuple
 
@@ -41,9 +42,30 @@ SANITIZE_MODES: Tuple[str, ...] = ("prefix", "reject", "strip")
 TRIGGERS: Tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r", "\n", "|")
 
 _TRIGGER_SET = frozenset(TRIGGERS)
-_LINE_BREAK_RE = re.compile(r"\r\n|\n|\r|\v|\f|\u2028|\u2029")
-_NUMBER_RE = re.compile(r"-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+_LINE_BREAK_RE = re.compile(r"\r\n|\n|\r|\v|\f|\u0085|\u2028|\u2029")
+_NUMBER_RE = re.compile(r"-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\Z")
 _DUNDER_RE = re.compile(r"__[A-Za-z0-9_]+__")
+
+#: Invisible fillers that are not Unicode "Cf" format characters but still
+#: render as nothing in common spreadsheet and terminal stacks. They are
+#: listed explicitly because :func:`str.isspace` does not classify them as
+#: whitespace either.
+_IGNORABLE_FILLERS = frozenset(
+    (
+        "\u034f",  # combining grapheme joiner
+        "\u115f",  # hangul choseong filler
+        "\u1160",  # hangul jungseong filler
+        "\u17b4",  # khmer vowel inherent aq
+        "\u17b5",  # khmer vowel inherent aa
+        "\u180b",  # mongolian free variation selector one
+        "\u180c",  # mongolian free variation selector two
+        "\u180d",  # mongolian free variation selector three
+        "\u180f",  # mongolian free variation selector four
+        "\u2065",  # unassigned, used as an invisible filler
+        "\u3164",  # hangul filler
+        "\uffa0",  # halfwidth hangul filler
+    )
+)
 
 #: Invisible format and separator characters that can be used to hide a
 #: trigger from naive ``startswith`` checks.
@@ -98,9 +120,12 @@ FORBIDDEN_HEADERS = frozenset(
 class CellAnalysis:
     """Result of inspecting one cell value.
 
-    ``kind`` is one of ``"safe"``, ``"number"``, ``"text"``, ``"formula"`` or
-    ``"smuggling"``. ``position`` is the character offset of the first
-    trigger in the original string, or ``-1`` when no trigger was found.
+    ``kind`` is one of ``"safe"``, ``"number"``, ``"text"``, ``"formula"``,
+    ``"smuggling"`` or ``"compat"``. ``position`` is the character offset of
+    the first trigger in the original string, or ``-1`` when no trigger was
+    found. A ``"compat"`` analysis comes from a Unicode compatibility fold,
+    so its position cannot be mapped back to the original string and is
+    always ``-1``.
     """
 
     dangerous: bool
@@ -124,13 +149,25 @@ def _coerce_text(value: Any) -> str:
 
 
 def _is_hidden(ch: str) -> bool:
+    """Return true for characters that render as nothing or as a space.
+
+    Every Unicode ``Cf`` format character counts as hidden, in addition to
+    the named ``HIDDEN_CHARS``, the default ignorable fillers and the
+    variation selector and tag ranges. Spreadsheet importers and terminal
+    renderers routinely drop these characters, which turns them into a way
+    to place a trigger behind a prefix that a naive ``startswith`` misses.
+    """
     code = ord(ch)
-    return (
-        ch in HIDDEN_CHARS
-        or code < 0x20
-        or code == 0x7F
-        or 0x80 <= code <= 0x9F
-    )
+    if ch in HIDDEN_CHARS or ch in _IGNORABLE_FILLERS:
+        return True
+    if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F:
+        return True
+    if 0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF:
+        return True
+    # Lone surrogates cannot be encoded as UTF-8. Exporters replace or drop
+    # them, so they must not be trusted as a visible prefix either.
+    category = unicodedata.category(ch)
+    return category == "Cf" or category == "Cs"
 
 
 def _first_significant(text: str, start: int) -> int:
@@ -161,13 +198,42 @@ def _scan_text(text: str) -> CellAnalysis:
     return CellAnalysis(False, None, -1, "safe")
 
 
+def _compat_analysis(text: str, preserve_numbers: bool) -> Optional[CellAnalysis]:
+    """Detect triggers that only appear after a Unicode compatibility fold.
+
+    Fullwidth, small form and other compatibility variants of ``=``, ``+``,
+    ``-``, ``@`` and ``|`` are not ASCII triggers, but some spreadsheet
+    stacks and import pipelines normalize them before evaluating a cell.
+    The fold is used for detection only, so the original text is preserved
+    when the caller neutralizes it.
+    """
+    if text.isascii():
+        return None
+    folded = unicodedata.normalize("NFKC", text)
+    if folded == text:
+        return None
+    if preserve_numbers and _NUMBER_RE.fullmatch(folded):
+        return None
+    analysis = _scan_text(folded)
+    if not analysis.dangerous:
+        return None
+    return CellAnalysis(True, analysis.trigger, -1, "compat")
+
+
+def _is_number_at(text: str, start: int) -> bool:
+    """Return true when text[start:] is a genuine finite number."""
+    return _NUMBER_RE.match(text, start) is not None
+
+
 def analyze_cell(value: Any, *, preserve_numbers: bool = True) -> CellAnalysis:
     """Classify a value without modifying it.
 
     A safe finite negative number such as ``-42.50`` is reported as
     ``kind="number"`` when ``preserve_numbers`` is true. Values that merely
     start with a minus sign, such as ``-1+1`` or ``-0x1``, are still
-    reported as dangerous.
+    reported as dangerous. Values whose trigger is only visible after an
+    NFKC fold, such as a fullwidth equals sign, are reported as
+    ``kind="compat"``.
     """
     text = _coerce_text(value)
     if not text:
@@ -176,7 +242,13 @@ def analyze_cell(value: Any, *, preserve_numbers: bool = True) -> CellAnalysis:
         return CellAnalysis(False, None, -1, "text")
     if preserve_numbers and _NUMBER_RE.fullmatch(text):
         return CellAnalysis(False, None, -1, "number")
-    return _scan_text(text)
+    analysis = _scan_text(text)
+    if analysis.dangerous:
+        return analysis
+    compat = _compat_analysis(text, preserve_numbers)
+    if compat is not None:
+        return compat
+    return analysis
 
 
 def is_dangerous(value: Any, *, preserve_numbers: bool = True) -> bool:
@@ -207,8 +279,9 @@ def sanitize_cell(
     ``mode="strip"`` removes the leading invisible prefix and the trigger
     character itself. It is destructive and intended only for callers that
     prefer rewriting over the apostrophe marker. Cells whose payload hides
-    after an embedded line break fall back to ``prefix`` because removing a
-    whole line would change the record shape.
+    after an embedded line break, and cells whose trigger only exists as a
+    Unicode compatibility variant, fall back to ``prefix`` because the
+    character to remove cannot be identified safely.
 
     ``preserve_numbers=True`` leaves genuine finite numbers such as
     ``-42.50`` untouched. ``+42`` is never treated as a number because the
@@ -227,20 +300,43 @@ def sanitize_cell(
     if mode == "prefix":
         return "'" + text
     if mode == "reject":
+        if analysis.position < 0:
+            raise CsvShieldError(
+                "unsafe cell: compatibility trigger %r (%s)"
+                % (analysis.trigger, analysis.kind)
+            )
         raise CsvShieldError(
             "unsafe cell: trigger %r at offset %d (%s)"
             % (analysis.trigger, analysis.position, analysis.kind)
         )
 
-    current = text
-    for _ in range(len(text) + 1):
-        current_analysis = analyze_cell(current, preserve_numbers=preserve_numbers)
-        if not current_analysis.dangerous:
-            return current
-        if current_analysis.kind == "smuggling":
-            return "'" + current
-        current = current[current_analysis.position + 1 :]
-    return "'" + text
+    # Strip mode walks forward with an index instead of slicing the
+    # remaining text on every iteration. Slicing would copy the whole tail
+    # each time and turn a long run of leading triggers into quadratic work.
+    if analysis.kind in ("smuggling", "compat") or analysis.position < 0:
+        return "'" + text
+    index = analysis.position + 1
+    while True:
+        if preserve_numbers and _is_number_at(text, index):
+            return text[index:]
+        first = _first_significant(text, index)
+        if first < 0:
+            return text[index:]
+        if text[first] in _TRIGGER_SET:
+            index = first + 1
+            continue
+        for match in _LINE_BREAK_RE.finditer(text, index):
+            position = _first_significant(text, match.end())
+            if position >= 0 and text[position] in _TRIGGER_SET:
+                return "'" + text[index:]
+        # Stripping can expose a trigger that only exists after Unicode
+        # normalization, for example "=" followed by a fullwidth equals
+        # sign. Re-analyze the remainder once and fall back to the
+        # apostrophe marker when it is still dangerous.
+        remainder = text[index:]
+        if analyze_cell(remainder, preserve_numbers=preserve_numbers).dangerous:
+            return "'" + remainder
+        return remainder
 
 
 def sanitize_row(
@@ -277,16 +373,32 @@ def _normalize_header(name: Any) -> str:
     return "".join(kept).lower()
 
 
+def _header_head(normalized: str) -> str:
+    """Return the first path segment of a normalized header name."""
+    cut = len(normalized)
+    for separator in (".", "["):
+        index = normalized.find(separator)
+        if index != -1:
+            cut = min(cut, index)
+    return normalized[:cut]
+
+
 def is_forbidden_header(name: Any) -> bool:
     """Return true for prototype pollution or object graph header names.
 
     Comparison ignores case, whitespace, zero width characters and BOM, so
-    ``" __pro\\u200bto__ "`` is still rejected.
+    ``" __pro\\u200bto__ "`` is still rejected. Path forms whose first
+    segment is a forbidden name, such as ``__proto__.x`` or
+    ``constructor.prototype``, are rejected as well, because export and
+    template pipelines commonly interpret a header as a property path.
     """
     normalized = _normalize_header(name)
     if not normalized:
         return False
     if normalized in FORBIDDEN_HEADERS:
+        return True
+    head = _header_head(normalized)
+    if head != normalized and head in FORBIDDEN_HEADERS:
         return True
     return _DUNDER_RE.fullmatch(normalized) is not None
 
