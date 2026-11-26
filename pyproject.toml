@@ -28,6 +28,11 @@ classifiers = [
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/draarivpatel-ui/pycsvshield"
+Repository = "https://github.com/draarivpatel-ui/pycsvshield"
+Issues = "https://github.com/draarivpatel-ui/pycsvshield/issues"
+
 [project.scripts]
 pycsvshield = "pycsvshield.cli:main"
 
