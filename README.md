@@ -1,5 +1,7 @@
 # pycsvshield
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/draarivpatel-ui/pycsvshield/badge)](https://scorecard.dev/viewer/?uri=github.com/draarivpatel-ui/pycsvshield)
+
 Zero dependency protection against CSV and TSV formula injection
 (CWE-1236) for Python 3.9 and newer.
 

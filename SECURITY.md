@@ -1,40 +1,44 @@
-# Security policy
+# Security Policy
 
 ## Supported versions
 
 | Version | Supported |
 | --- | --- |
-| 1.0.x | yes |
-| earlier | not released |
+| 1.x | Yes |
+| < 1.0 | No |
 
-Security fixes are applied to the latest 1.0.x release. There are no other
-maintained branches.
+Security fixes land on the latest 1.x release. Upgrade before reporting an issue that only reproduces on an older release.
 
 ## Reporting a vulnerability
 
-Do not open a public issue for a suspected bypass, crash, or resource
-exhaustion problem.
+Report suspected vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/draarivpatel-ui/pycsvshield/security/advisories/new). Do not open a public issue for an unpatched vulnerability.
 
-Use the private security advisory feature of the repository host:
+Include:
 
-1. Open the repository page.
-2. Choose the Security tab.
-3. Choose "Report a vulnerability".
-4. Include the version, the exact payload, the expected result, and the
-   observed result.
+- The affected pycsvshield version or commit.
+- The Python version and operating system.
+- A minimal proof of concept or input that demonstrates the problem.
+- The expected behavior and the observed behavior.
+- A short assessment of impact and any preconditions.
 
-If private advisories are unavailable, contact the maintainers through the
-repository's private maintainer channel and ask for a secure exchange
-method. Do not include exploit details in a public discussion.
+Do not include real credentials, tokens, cookies, private keys, customer data or personal data in a report. Redact secrets before attaching logs.
 
-Helpful reports include:
+## Acknowledgment and coordinated disclosure timeline
 
-- The input value or CSV document that triggers the problem
-- The Python version and operating system
-- Whether the issue is in `sanitize_cell`, a writer, the header policy, or
-  `inspect_csv`
-- A minimal reproduction that does not contain real personal data
-- Any suspected spreadsheet application and version that executes the value
+- We aim to acknowledge a vulnerability report within 3 business days.
+- We aim to complete initial triage and severity assessment within 14 days.
+- We aim to release a fix or documented mitigation within 90 days of confirming a vulnerability, sooner for high severity issues when practical.
+- We coordinate public disclosure with the reporter. A public advisory is normally published after a fixed release is available or on a mutually agreed date.
+- Credit is given in release notes and the advisory unless the reporter prefers otherwise.
+- If a report is not accepted as a vulnerability, we will explain the reasoning before closing the advisory.
+
+## Vulnerability handling process
+
+1. Receive the private report through the GitHub security advisory.
+2. Reproduce the issue, determine affected versions and assess severity.
+3. Develop a fix with regression tests.
+4. Publish the fixed state and prepare the advisory.
+5. Publish coordinated disclosure notes with affected and fixed versions.
 
 ## Scope
 
@@ -60,18 +64,6 @@ Out of scope:
 - Denial of service caused by loading an unbounded file into memory before
   calling the library
 - Social engineering, spam, or physical access
-
-## Response expectations
-
-Maintainers aim to acknowledge a complete private report within 7 days and
-to provide a remediation plan or a reasoned rejection within 30 days. These
-are targets, not contractual commitments.
-
-## Disclosure
-
-Please allow a coordinated disclosure window of 90 days from acknowledgment,
-or sooner if a fix and advisory are ready. Credit is offered to reporters who
-want it. There is no bug bounty program.
 
 ## Safe harbor
 
